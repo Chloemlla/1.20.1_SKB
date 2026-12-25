@@ -3,12 +3,17 @@ package com.sweattypalms.skyblock.core.dungeons.map;
 import com.sweattypalms.skyblock.core.dungeons.generation.DungeonSpecialType;
 import com.sweattypalms.skyblock.core.dungeons.generation.DungeonType;
 import com.sweattypalms.skyblock.core.dungeons.generation.LegacyGenerator;
+import com.sweattypalms.skyblock.core.dungeons.puzzle.PuzzleRoom;
+import com.sweattypalms.skyblock.core.dungeons.puzzle.PuzzleState;
+import com.sweattypalms.skyblock.core.dungeons.session.DungeonSession;
+import org.bukkit.Location;
 import org.bukkit.entity.Player;
 import org.bukkit.map.MapCanvas;
 import org.bukkit.map.MapPalette;
 import org.bukkit.map.MapRenderer;
 import org.bukkit.map.MapView;
 
+import java.awt.BasicStroke;
 import java.awt.Color;
 import java.awt.Graphics2D;
 import java.awt.image.BufferedImage;
@@ -25,15 +30,86 @@ public class DungeonMapRenderer extends MapRenderer {
     private static final int MIN_CELL_SIZE = 6;
 
     private final LegacyGenerator generator;
-    private boolean rendered;
+    private final DungeonSession session;
+
+    private BufferedImage cachedBaseImage;
+    private int cellSize;
+    private int step;
+    private int offsetX;
+    private int offsetY;
+
+    private long lastRenderedRevision = -1L;
+    private int lastPlayerDotX = Integer.MIN_VALUE;
+    private int lastPlayerDotY = Integer.MIN_VALUE;
+    private long lastRenderTimestamp = 0L;
 
     public DungeonMapRenderer(LegacyGenerator generator) {
+        this(generator, null);
+    }
+
+    public DungeonMapRenderer(LegacyGenerator generator, DungeonSession session) {
+        super(true);
         this.generator = generator;
+        this.session = session;
     }
 
     @Override
     public void render(MapView map, MapCanvas canvas, Player player) {
-        if (rendered) {
+        ensureBaseImage();
+
+        long currentRev = session != null ? session.getRevision() : 0L;
+        int playerDotX = -1;
+        int playerDotY = -1;
+
+        if (player != null && session != null && player.getWorld().equals(session.getWorld())) {
+            Location loc = player.getLocation();
+            int gx = Math.floorDiv(loc.getBlockX(), PuzzleRoom.ROOM_SPACING);
+            int gz = Math.floorDiv(loc.getBlockZ(), PuzzleRoom.ROOM_SPACING);
+            double fracX = Math.max(0.0, Math.min(1.0, (loc.getX() - gx * PuzzleRoom.ROOM_SPACING) / PuzzleRoom.ROOM_SIZE));
+            double fracZ = Math.max(0.0, Math.min(1.0, (loc.getZ() - gz * PuzzleRoom.ROOM_SPACING) / PuzzleRoom.ROOM_SIZE));
+            playerDotX = offsetX + (gx * step) + (int) Math.round(fracX * (cellSize - 1));
+            playerDotY = offsetY + (gz * step) + (int) Math.round(fracZ * (cellSize - 1));
+        }
+
+        long now = System.currentTimeMillis();
+        boolean revChanged = (currentRev != lastRenderedRevision);
+        boolean posChanged = (playerDotX != lastPlayerDotX || playerDotY != lastPlayerDotY);
+
+        if (!revChanged && (!posChanged || now - lastRenderTimestamp < 250L)) {
+            return;
+        }
+
+        BufferedImage frame = new BufferedImage(CANVAS_SIZE, CANVAS_SIZE, BufferedImage.TYPE_INT_ARGB);
+        Graphics2D g = frame.createGraphics();
+        g.drawImage(cachedBaseImage, 0, 0, null);
+
+        if (session != null) {
+            drawPuzzleOverlays(g);
+        }
+        if (playerDotX >= 0 && playerDotX < CANVAS_SIZE && playerDotY >= 0 && playerDotY < CANVAS_SIZE) {
+            drawPlayerMarker(g, playerDotX, playerDotY);
+        }
+        g.dispose();
+
+        for (int x = 0; x < CANVAS_SIZE; x++) {
+            for (int y = 0; y < CANVAS_SIZE; y++) {
+                int argb = frame.getRGB(x, y);
+                if (((argb >>> 24) & 0xFF) == 0) {
+                    canvas.setPixel(x, y, MapPalette.TRANSPARENT);
+                    continue;
+                }
+                canvas.setPixel(x, y, MapPalette.matchColor(new Color(argb, true)));
+            }
+        }
+
+        this.lastRenderedRevision = currentRev;
+        this.lastPlayerDotX = playerDotX;
+        this.lastPlayerDotY = playerDotY;
+        this.lastRenderTimestamp = now;
+    }
+
+    private void ensureBaseImage() {
+        if (cachedBaseImage != null) {
             return;
         }
 
@@ -42,34 +118,90 @@ public class DungeonMapRenderer extends MapRenderer {
         int maxGrid = Math.max(gridWidth, gridHeight);
 
         int available = CANVAS_SIZE - (MARGIN * 2);
-        int cellSize = Math.max(MIN_CELL_SIZE, (available - (maxGrid - 1) * GAP) / maxGrid);
-        int step = cellSize + GAP;
+        this.cellSize = Math.max(MIN_CELL_SIZE, (available - (maxGrid - 1) * GAP) / maxGrid);
+        this.step = cellSize + GAP;
 
         int usedWidth = (gridWidth * cellSize) + ((gridWidth - 1) * GAP);
         int usedHeight = (gridHeight * cellSize) + ((gridHeight - 1) * GAP);
-        int offsetX = (CANVAS_SIZE - usedWidth) / 2;
-        int offsetY = (CANVAS_SIZE - usedHeight) / 2;
+        this.offsetX = (CANVAS_SIZE - usedWidth) / 2;
+        this.offsetY = (CANVAS_SIZE - usedHeight) / 2;
 
-        BufferedImage image = new BufferedImage(CANVAS_SIZE, CANVAS_SIZE, BufferedImage.TYPE_INT_ARGB);
-        Graphics2D graphics = image.createGraphics();
+        BufferedImage base = new BufferedImage(CANVAS_SIZE, CANVAS_SIZE, BufferedImage.TYPE_INT_ARGB);
+        Graphics2D graphics = base.createGraphics();
+        // Subtle dark parchment backdrop for contrast
+        graphics.setColor(new Color(28, 28, 34));
+        graphics.fillRect(2, 2, CANVAS_SIZE - 4, CANVAS_SIZE - 4);
+        graphics.setColor(new Color(90, 82, 65));
+        graphics.drawRect(2, 2, CANVAS_SIZE - 5, CANVAS_SIZE - 5);
 
         drawRooms(graphics, offsetX, offsetY, cellSize, step);
         drawConnections(graphics, offsetX, offsetY, cellSize, step);
         graphics.dispose();
 
-        image = MapPalette.resizeImage(image);
-        for (int x = 0; x < CANVAS_SIZE; x++) {
-            for (int y = 0; y < CANVAS_SIZE; y++) {
-                Color pixelColor = new Color(image.getRGB(x, y), true);
-                if (pixelColor.getAlpha() == 0) {
-                    canvas.setPixel(x, y, MapPalette.TRANSPARENT);
-                    continue;
+        this.cachedBaseImage = base;
+    }
+
+    private void drawPuzzleOverlays(Graphics2D g) {
+        for (PuzzleRoom room : session.getPuzzleRooms()) {
+            int rx = offsetX + (room.getGridX() * step);
+            int ry = offsetY + (room.getGridY() * step);
+            int cx = rx + (cellSize / 2);
+            int cy = ry + (cellSize / 2);
+            int r = Math.max(2, cellSize / 3);
+
+            PuzzleState state = room.getState();
+            switch (state) {
+                case COMPLETED -> {
+                    g.setColor(new Color(46, 204, 113));
+                    g.drawRect(rx, ry, cellSize - 1, cellSize - 1);
+                    g.setStroke(new BasicStroke(2f));
+                    g.setColor(Color.BLACK);
+                    g.drawLine(cx - r, cy, cx - 1, cy + r);
+                    g.drawLine(cx - 1, cy + r, cx + r + 1, cy - r);
+                    g.setStroke(new BasicStroke(1.5f));
+                    g.setColor(new Color(80, 255, 110));
+                    g.drawLine(cx - r, cy, cx - 1, cy + r);
+                    g.drawLine(cx - 1, cy + r, cx + r + 1, cy - r);
+                    g.setStroke(new BasicStroke(1f));
                 }
-                canvas.setPixel(x, y, MapPalette.matchColor(pixelColor));
+                case FAILED -> {
+                    g.setColor(new Color(231, 76, 60));
+                    g.drawRect(rx, ry, cellSize - 1, cellSize - 1);
+                    g.setStroke(new BasicStroke(2f));
+                    g.setColor(Color.BLACK);
+                    g.drawLine(cx - r, cy - r, cx + r, cy + r);
+                    g.drawLine(cx + r, cy - r, cx - r, cy + r);
+                    g.setStroke(new BasicStroke(1.5f));
+                    g.setColor(new Color(255, 70, 70));
+                    g.drawLine(cx - r, cy - r, cx + r, cy + r);
+                    g.drawLine(cx + r, cy - r, cx - r, cy + r);
+                    g.setStroke(new BasicStroke(1f));
+                }
+                case ACTIVE -> {
+                    g.setColor(new Color(255, 220, 60));
+                    g.drawRect(rx, ry, cellSize - 1, cellSize - 1);
+                    g.fillRect(cx - 1, cy - r, 2, Math.max(2, r));
+                    g.fillRect(cx - 1, cy + r - 1, 2, 2);
+                }
+                case UNVISITED -> {
+                    // Crisp white diamond '?' indicator
+                    g.setColor(Color.WHITE);
+                    g.fillRect(cx - 1, cy - 2, 3, 1);
+                    g.fillRect(cx + 1, cy - 1, 1, 1);
+                    g.fillRect(cx, cy, 1, 1);
+                    g.fillRect(cx, cy + 2, 1, 1);
+                }
             }
         }
+    }
 
-        rendered = true;
+    private void drawPlayerMarker(Graphics2D g, int px, int py) {
+        g.setColor(Color.BLACK);
+        g.fillRect(px - 2, py - 2, 5, 5);
+        g.setColor(new Color(0, 255, 255));
+        g.fillRect(px - 1, py - 1, 3, 3);
+        g.setColor(Color.WHITE);
+        g.fillRect(px, py, 1, 1);
     }
 
     private void drawRooms(Graphics2D graphics, int offsetX, int offsetY, int cellSize, int step) {
@@ -132,7 +264,7 @@ public class DungeonMapRenderer extends MapRenderer {
                 int x2 = offsetX + to[0] * step;
                 int y2 = offsetY + to[1] * step;
 
-                graphics.setColor(Color.BLACK);
+                graphics.setColor(new Color(175, 145, 105));
 
                 if (from[0] == to[0]) {
                     int drawX = x1 + (cellSize - thickness) / 2;
