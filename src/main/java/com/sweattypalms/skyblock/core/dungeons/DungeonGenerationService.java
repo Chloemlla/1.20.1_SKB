@@ -6,6 +6,8 @@ import com.sweattypalms.skyblock.core.dungeons.generation.DungeonRoomType;
 import com.sweattypalms.skyblock.core.dungeons.generation.DungeonSpecialType;
 import com.sweattypalms.skyblock.core.dungeons.generation.LegacyGenerator;
 import com.sweattypalms.skyblock.core.dungeons.map.DungeonMap;
+import com.sweattypalms.skyblock.core.dungeons.session.DungeonSession;
+import com.sweattypalms.skyblock.core.dungeons.session.DungeonSessionManager;
 import org.bukkit.ChatColor;
 import org.bukkit.GameRule;
 import org.bukkit.Location;
@@ -121,6 +123,7 @@ public final class DungeonGenerationService {
         }
 
         placeDoors(generator, world);
+        DungeonSession session = DungeonSessionManager.createAndPopulate(world, preset, generator);
 
         int[] spawnRoom = generator.getSpawnRoom();
         Location spawnLoc = new Location(
@@ -130,14 +133,17 @@ public final class DungeonGenerationService {
                 spawnRoom[1] * ROOM_SPACING + 15.5
         );
         player.teleport(spawnLoc);
-        giveMapToPlayer(player, world, generator, preset);
+        giveMapToPlayer(player, world, generator, preset, session);
         player.sendMessage(ChatColor.GREEN + "Dungeon generated with preset " + ChatColor.YELLOW + preset.name()
                 + ChatColor.GREEN + " in world " + ChatColor.YELLOW + world.getName() + ChatColor.GREEN + ".");
+        player.sendMessage(ChatColor.LIGHT_PURPLE + "✦ 已生成 " + ChatColor.YELLOW + session.getPuzzleRooms().size()
+                + ChatColor.LIGHT_PURPLE + " 间随机解谜房！输入 " + ChatColor.AQUA + "/dungeon puzzles"
+                + ChatColor.LIGHT_PURPLE + " 可查看列表或一键传送体验。");
         return world;
     }
 
-    private static void giveMapToPlayer(Player player, World world, LegacyGenerator generator, DungeonPreset preset) {
-        DungeonMap dungeonMap = new DungeonMap(generator, preset);
+    private static void giveMapToPlayer(Player player, World world, LegacyGenerator generator, DungeonPreset preset, DungeonSession session) {
+        DungeonMap dungeonMap = new DungeonMap(generator, preset, session);
         ItemStack mapItem = dungeonMap.getItem(world);
         HashMap<Integer, ItemStack> leftover = player.getInventory().addItem(mapItem);
 
@@ -550,15 +556,82 @@ public final class DungeonGenerationService {
                 collectBlockData(materials, blocksFromTwoPoints(gradient1Loc1, gradient1Loc2));
                 collectBlockData(materials, blocksFromTwoPoints(gradient2Loc1, gradient2Loc2));
 
-                if (materials.isEmpty()) {
-                    continue;
+                if (!materials.isEmpty()) {
+                    loc1.setY(68);
+                    loc2.setY(68);
+                    for (Block block : blocksFromTwoPoints(loc1, loc2)) {
+                        BlockData randomData = materials.get(ThreadLocalRandom.current().nextInt(materials.size()));
+                        block.setBlockData(randomData.clone(), false);
+                    }
                 }
 
-                loc1.setY(68);
-                loc2.setY(68);
-                for (Block block : blocksFromTwoPoints(loc1, loc2)) {
-                    BlockData randomData = materials.get(ThreadLocalRandom.current().nextInt(materials.size()));
-                    block.setBlockData(randomData.clone(), false);
+                carveDoorwayArch(world, generator, x1, y1, x2, y2, dir, loc1, loc2);
+            }
+        }
+    }
+
+    private static void carveDoorwayArch(
+            World world,
+            LegacyGenerator generator,
+            int x1, int y1,
+            int x2, int y2,
+            DungeonDirections dir,
+            Location loc1,
+            Location loc2
+    ) {
+        DungeonSpecialType st1 = getSpecialType(generator, x1, y1);
+        DungeonSpecialType st2 = getSpecialType(generator, x2, y2);
+        boolean isPuzzleDoor = (st1 == DungeonSpecialType.PUZZLE || st2 == DungeonSpecialType.PUZZLE);
+        boolean isBossDoor = (st1 == DungeonSpecialType.BOSS || st2 == DungeonSpecialType.BOSS);
+
+        Material pillarMat = isPuzzleDoor
+                ? Material.CRYING_OBSIDIAN
+                : (isBossDoor ? Material.RED_NETHER_BRICKS : Material.STONE_BRICKS);
+        Material lintelMat = isPuzzleDoor
+                ? Material.PURPUR_BLOCK
+                : (isBossDoor ? Material.COAL_BLOCK : Material.CHISELED_STONE_BRICKS);
+
+        int minX = Math.min(loc1.getBlockX(), loc2.getBlockX());
+        int maxX = Math.max(loc1.getBlockX(), loc2.getBlockX());
+        int minZ = Math.min(loc1.getBlockZ(), loc2.getBlockZ());
+        int maxZ = Math.max(loc1.getBlockZ(), loc2.getBlockZ());
+
+        boolean alongX = (dir == DungeonDirections.LEFT || dir == DungeonDirections.RIGHT);
+
+        if (alongX) {
+            // Corridor runs along X (minX..maxX = 5 blocks), width along Z (minZ..maxZ = 13..17)
+            for (int x = minX + 1; x <= maxX - 1; x++) {
+                for (int y = 69; y <= 73; y++) {
+                    world.getBlockAt(x, y, minZ).setType(pillarMat, false);
+                    world.getBlockAt(x, y, maxZ).setType(pillarMat, false);
+                }
+                for (int z = minZ; z <= maxZ; z++) {
+                    world.getBlockAt(x, 73, z).setType(lintelMat, false);
+                }
+            }
+            for (int x = minX; x <= maxX; x++) {
+                for (int z = minZ + 1; z <= maxZ - 1; z++) {
+                    for (int y = 69; y <= 72; y++) {
+                        world.getBlockAt(x, y, z).setType(Material.AIR, false);
+                    }
+                }
+            }
+        } else {
+            // Corridor runs along Z (minZ..maxZ = 5 blocks), width along X (minX..maxX = 13..17)
+            for (int z = minZ + 1; z <= maxZ - 1; z++) {
+                for (int y = 69; y <= 73; y++) {
+                    world.getBlockAt(minX, y, z).setType(pillarMat, false);
+                    world.getBlockAt(maxX, y, z).setType(pillarMat, false);
+                }
+                for (int x = minX; x <= maxX; x++) {
+                    world.getBlockAt(x, 73, z).setType(lintelMat, false);
+                }
+            }
+            for (int z = minZ; z <= maxZ; z++) {
+                for (int x = minX + 1; x <= maxX - 1; x++) {
+                    for (int y = 69; y <= 72; y++) {
+                        world.getBlockAt(x, y, z).setType(Material.AIR, false);
+                    }
                 }
             }
         }

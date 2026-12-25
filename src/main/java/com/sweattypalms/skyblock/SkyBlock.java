@@ -1,6 +1,7 @@
 package com.sweattypalms.skyblock;
 
 import com.sweattypalms.skyblock.commands.CommandRegistry;
+import com.sweattypalms.skyblock.core.dungeons.session.DungeonSessionManager;
 import com.sweattypalms.skyblock.core.enchants.EnchantManager;
 import com.sweattypalms.skyblock.core.items.ItemManager;
 import com.sweattypalms.skyblock.core.items.builder.reforges.ReforgeManager;
@@ -148,6 +149,7 @@ public final class SkyBlock extends JavaPlugin {
 
     @Override
     public void onDisable() {
+        DungeonSessionManager.cleanupAll();
         logError("Skyblock has been disabled!");
     }
 
